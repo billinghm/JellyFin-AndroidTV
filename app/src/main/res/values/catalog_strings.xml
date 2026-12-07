@@ -3,4 +3,5 @@
 <resources>
     <string name="catalog_stream" translatable="false">Stream</string>
     <string name="catalog_download" translatable="false">Download</string>
+    <string name="catalog_episodes" translatable="false">Stream episodes</string>
 </resources>

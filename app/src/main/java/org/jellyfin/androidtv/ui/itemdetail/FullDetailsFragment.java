@@ -850,6 +850,10 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
             mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_stream), v -> CatalogActions.stream(requireContext(), catalogTmdbId)));
             mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_download, buttonSize, 0, getString(R.string.catalog_download), v -> CatalogActions.download(requireContext(), catalogTmdbId)));
         }
+        Integer catalogShowTmdbId = CatalogActions.showTmdbIdOf(mBaseItem);
+        if (catalogShowTmdbId != null) {
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_episodes), v -> CatalogActions.episodes(requireContext(), catalogShowTmdbId, false)));
+        }
 
         //Video versions button
         if (mBaseItem.getMediaSources() != null && mBaseItem.getMediaSources().size() > 1) {

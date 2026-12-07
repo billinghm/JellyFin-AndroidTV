@@ -98,6 +98,43 @@ data class CatalogFilm(
 )
 
 @Serializable
+data class CatalogShowInfo(@SerialName("tmdb_id") val tmdbId: Int, val title: String, val year: Int? = null) {
+	val display get() = if (year != null) "$title ($year)" else title
+}
+
+@Serializable
+data class CatalogShowEpisode(
+	val season: Int,
+	val episode: Int,
+	val title: String = "",
+	@SerialName("air_date") val airDate: String? = null,
+	/** How many source/quality options there are; 0 = no site has it. */
+	val options: Int = 0,
+	@SerialName("best_quality") val bestQuality: String? = null,
+	val sources: List<String> = emptyList(),
+	@SerialName("in_library") val inLibrary: Boolean = false,
+) {
+	val code get() = "S%02dE%02d".format(season, episode)
+}
+
+@Serializable
+data class CatalogSeason(val season: Int, val available: Int = 0, val episodes: List<CatalogShowEpisode> = emptyList())
+
+@Serializable
+data class CatalogShow(val show: CatalogShowInfo, val seasons: List<CatalogSeason> = emptyList())
+
+@Serializable
+data class CatalogEpisodeRef(val season: Int, val episode: Int, val title: String = "")
+
+@Serializable
+data class CatalogEpisode(
+	val show: CatalogShowInfo,
+	val episode: CatalogEpisodeRef,
+	val best: Int? = null,
+	val options: List<CatalogOption> = emptyList(),
+)
+
+@Serializable
 data class CatalogStreamResult(@SerialName("item_id") val itemId: String, val quality: String = "")
 
 @Serializable
@@ -130,6 +167,17 @@ class CatalogApi(private val api: ApiClient) {
 
 	suspend fun download(tmdbId: Int, option: Int): CatalogJob =
 		json.decodeFromString(call("POST", "/api/film/$tmdbId/download", """{"option":$option}""", timeoutMs = 60_000))
+
+	/** A show's seasons and episodes. The first check of a show visits the sites. */
+	suspend fun show(tmdbId: Int, refresh: Boolean = false): CatalogShow =
+		json.decodeFromString(call("GET", "/api/show/$tmdbId" + if (refresh) "?refresh=1" else "", timeoutMs = 300_000))
+
+	suspend fun episode(tmdbId: Int, season: Int, episode: Int): CatalogEpisode =
+		json.decodeFromString(call("GET", "/api/show/$tmdbId/episode/$season/$episode", timeoutMs = 120_000))
+
+	suspend fun streamEpisode(tmdbId: Int, season: Int, episode: Int, option: Int): CatalogStreamResult =
+		json.decodeFromString(call("POST", "/api/show/$tmdbId/episode/$season/$episode/stream",
+			"""{"option":$option}""", timeoutMs = 120_000))
 
 	suspend fun downloads(): List<CatalogJob> =
 		json.decodeFromString(call("GET", "/api/downloads", timeoutMs = 15_000))

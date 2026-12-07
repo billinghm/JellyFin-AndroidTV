@@ -65,21 +65,127 @@ object CatalogActions : KoinComponent {
 			.show()
 	}
 
-	/** Shows are listed, but streaming episodes is the next step: say so plainly. */
+	/** A show found in search: its description, then Episodes. */
 	private fun showShow(context: Context, item: CatalogSearchItem) {
+		val tmdbId = item.tmdbId ?: return
 		val where = when {
 			item.sources.isNotEmpty() -> "Found on " + item.sources.joinToString(", ") { it.label } + "."
-			else -> "No source known yet."
+			else -> "No source known yet. Episodes will check the sites now."
 		}
 		AlertDialog.Builder(context)
 			.setTitle(item.display)
-			.setMessage(listOfNotNull(
-				item.overview?.takeIf { it.isNotBlank() },
-				where,
-				"Streaming and downloading episodes is not ready yet.",
-			).joinToString("\n\n"))
-			.setPositiveButton(android.R.string.ok, null)
+			.setMessage(listOfNotNull(item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
+			.setPositiveButton("Episodes") { _, _ -> episodes(context, tmdbId) }
+			.setNegativeButton(android.R.string.cancel, null)
 			.show()
+	}
+
+	/** The show's TMDB ID, if it is a series Jellyfin has identified. */
+	@JvmStatic
+	fun showTmdbIdOf(item: BaseItemDto?): Int? {
+		if (item?.type != BaseItemKind.SERIES) return null
+		return item.providerIds?.entries
+			?.firstOrNull { it.key.equals("Tmdb", ignoreCase = true) }
+			?.value?.toIntOrNull()
+	}
+
+	/** Show -> season -> episode -> source and quality -> play. */
+	@JvmStatic
+	fun episodes(context: Context, tmdbId: Int, refresh: Boolean = false) {
+		var job: Job? = null
+		val wait = busy(context, if (refresh) "Checking the sites again…"
+		else "Checking which episodes are available…\nThe first check of a show can take a minute.") { job }
+		job = scope(context).launch {
+			val show = try {
+				catalog.show(tmdbId, refresh)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+				return@launch
+			}
+			wait.dismiss()
+			pickSeason(context, tmdbId, show)
+		}
+	}
+
+	private fun pickSeason(context: Context, tmdbId: Int, show: CatalogShow) {
+		val seasons = show.seasons
+		val builder = AlertDialog.Builder(context)
+			.setTitle(show.show.display)
+			.setNeutralButton("Check sites again") { _, _ -> episodes(context, tmdbId, refresh = true) }
+			.setNegativeButton(android.R.string.cancel, null)
+		if (seasons.none { it.available > 0 }) {
+			builder.setMessage("No site has any episodes of this show yet.").show()
+			return
+		}
+		builder.setItems(seasons.map { s ->
+			"Season ${s.season} · ${s.available} of ${s.episodes.size} episodes available"
+		}.toTypedArray()) { _, which -> pickEpisode(context, tmdbId, show, seasons[which]) }.show()
+	}
+
+	private fun pickEpisode(context: Context, tmdbId: Int, show: CatalogShow, season: CatalogSeason) {
+		val labels = season.episodes.map { e ->
+			val what = when {
+				e.options == 0 -> "no source"
+				else -> listOfNotNull(e.bestQuality?.substringBefore(","), e.sources.joinToString(", ")).joinToString(" · ")
+			}
+			"${e.episode}. ${e.title.ifBlank { e.code }} · $what" + if (e.inLibrary) " · in library" else ""
+		}
+		AlertDialog.Builder(context)
+			.setTitle("${show.show.title} · Season ${season.season}")
+			.setItems(labels.toTypedArray()) { _, which ->
+				val e = season.episodes[which]
+				if (e.options == 0) toast(context, "No site has ${e.code} yet.")
+				else episodeOptions(context, tmdbId, e)
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.show()
+	}
+
+	private fun episodeOptions(context: Context, tmdbId: Int, e: CatalogShowEpisode) {
+		var job: Job? = null
+		val wait = busy(context, "Checking ${e.code}…") { job }
+		job = scope(context).launch {
+			val detail = try {
+				catalog.episode(tmdbId, e.season, e.episode)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+				return@launch
+			}
+			wait.dismiss()
+			val best = detail.options.firstOrNull { it.index == detail.best }
+			val ordered = listOfNotNull(best) + detail.options.filter { it != best }
+			AlertDialog.Builder(context)
+				.setTitle("${detail.show.title} ${e.code} · ${detail.episode.title}")
+				.setItems(ordered.map { label(it, it == best) }.toTypedArray()) { _, which ->
+					playEpisode(context, tmdbId, detail, ordered[which])
+				}
+				.setNegativeButton(android.R.string.cancel, null)
+				.show()
+		}
+	}
+
+	private fun playEpisode(context: Context, tmdbId: Int, detail: CatalogEpisode, option: CatalogOption) {
+		var job: Job? = null
+		val code = "S%02dE%02d".format(detail.episode.season, detail.episode.episode)
+		val wait = busy(context, "Adding ${detail.show.title} $code to your library…") { job }
+		job = scope(context).launch {
+			try {
+				val result = catalog.streamEpisode(tmdbId, detail.episode.season, detail.episode.episode, option.index)
+				wait.dismiss()
+				playbackHelper.retrieveAndPlay(result.itemId.toUUID(), false, context)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+			}
+		}
 	}
 
 	private fun scope(context: Context): CoroutineScope =
