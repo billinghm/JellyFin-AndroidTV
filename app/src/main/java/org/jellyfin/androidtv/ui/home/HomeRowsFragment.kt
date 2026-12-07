@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
@@ -25,6 +26,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.jellyfin.androidtv.auth.repository.UserRepository
+import org.jellyfin.androidtv.catalog.CatalogActions
+import org.jellyfin.androidtv.catalog.CatalogHomeRows
+import org.jellyfin.androidtv.catalog.CatalogSearchItem
 import org.jellyfin.androidtv.constant.CustomMessage
 import org.jellyfin.androidtv.constant.HomeSectionType
 import org.jellyfin.androidtv.constant.LiveTvOption
@@ -87,6 +91,11 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	private val notificationsRow by lazy { NotificationsHomeFragmentRow(lifecycleScope, notificationsRepository) }
 	private val nowPlaying by lazy { HomeFragmentNowPlayingRow(lifecycleScope, playbackManager, mediaManager) }
 
+	// Catalog rows (trending, picks, downloads…), added after Jellyfin's own rows
+	@Suppress("UNCHECKED_CAST")
+	private val catalogRows by lazy { CatalogHomeRows(adapter as MutableObjectAdapter<Row>) }
+	private val jellyfinRowsAdded = CompletableDeferred<Unit>()
+
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 
@@ -144,6 +153,7 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 						if (previousRow != null) itemAdapter.setSiblingRow(previousRow)
 					}
 				}
+				jellyfinRowsAdded.complete(Unit)
 			}
 		}
 
@@ -174,6 +184,15 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 				api.webSocket.subscribe<LibraryChangedMessage>()
 					.onEach { refreshRows(force = true, delayed = false) }
 					.launchIn(this)
+
+				// Catalog rows: now, then every minute; every 5 s while something downloads
+				launch {
+					jellyfinRowsAdded.await()
+					while (true) {
+						val downloading = catalogRows.refresh()
+						delay(if (downloading) 5.seconds else 60.seconds)
+					}
+				}
 			}
 		}
 
@@ -256,6 +275,11 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 					LiveTvOption.LIVE_TV_RECORDINGS_OPTION_ID -> navigationRepository.navigate(Destinations.liveTvRecordings)
 					LiveTvOption.LIVE_TV_SERIES_OPTION_ID -> navigationRepository.navigate(Destinations.liveTvSeriesRecordings)
 				}
+			}
+
+			if (item is CatalogSearchItem) {
+				CatalogActions.openHomeItem(requireContext(), item)
+				return
 			}
 
 			if (item !is BaseRowItem) return

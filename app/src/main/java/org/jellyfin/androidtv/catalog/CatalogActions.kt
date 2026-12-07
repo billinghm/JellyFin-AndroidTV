@@ -66,7 +66,8 @@ object CatalogActions : KoinComponent {
 		}
 		AlertDialog.Builder(context)
 			.setTitle(item.display)
-			.setMessage(listOfNotNull(item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
+			.setMessage(listOfNotNull(item.reason?.let { "Picked for you: $it" },
+				item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
 			.setPositiveButton("Stream") { _, _ -> stream(context, tmdbId) }
 			.setNeutralButton("Download") { _, _ -> download(context, tmdbId) }
 			.setNegativeButton(android.R.string.cancel, null)
@@ -89,7 +90,8 @@ object CatalogActions : KoinComponent {
 		}
 		AlertDialog.Builder(context)
 			.setTitle(item.display)
-			.setMessage(listOfNotNull(item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
+			.setMessage(listOfNotNull(item.reason?.let { "Picked for you: $it" },
+				item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
 			.setPositiveButton("Add to library") { _, _ -> addShow(context, tmdbId, reopen = false) }
 			.setNeutralButton("Download episodes") { _, _ -> downloadEpisodes(context, tmdbId) }
 			.setNegativeButton("Pick one episode") { _, _ -> episodes(context, tmdbId) }
@@ -221,11 +223,8 @@ object CatalogActions : KoinComponent {
 	fun downloadThisEpisode(context: Context, item: BaseItemDto) = withEpisode(context, item) { tmdbId, s, e ->
 		try {
 			val job = catalog.downloadEpisode(tmdbId, s, e)
-			toast(context, when (job.state) {
-				"done" -> "Already downloaded."
-				"queued" -> "Download queued: ${job.title}."
-				else -> "Downloading ${job.title} (${job.quality.substringBefore(",")}). It plays from the server when done."
-			})
+			if (job.state == "done") toast(context, "Already downloaded.")
+			else offerWatch(context, job)
 		} catch (err: CatalogException) {
 			toast(context, err.message)
 		}
@@ -369,6 +368,75 @@ object CatalogActions : KoinComponent {
 		}
 	}
 
+	/** A card in a home row: a download, something in the library, or a title to get. */
+	fun openHomeItem(context: Context, item: CatalogSearchItem) {
+		val job = item.job
+		val libraryItem = item.library?.itemIds?.firstOrNull()
+		when {
+			job != null -> downloadMenu(context, job)
+			libraryItem != null -> navigation.navigate(Destinations.itemDetails(libraryItem.toUUID()))
+			else -> showSearchResult(context, item)
+		}
+	}
+
+	/** Just started a download: watch it now, as it arrives, or let it run. */
+	private fun offerWatch(context: Context, job: CatalogJob) {
+		val waiting = if (job.state == "queued") " It is waiting behind other downloads; Watch now starts it straight away." else ""
+		AlertDialog.Builder(context)
+			.setTitle("Downloading ${job.title}")
+			.setMessage("${job.quality.substringBefore(",")} · it appears in your library when it finishes, " +
+				"and in the Downloads row on the home screen meanwhile.$waiting")
+			.setPositiveButton("Watch now") { _, _ -> watchDownload(context, job) }
+			.setNegativeButton(android.R.string.ok, null)
+			.show()
+	}
+
+	/** A download's progress, with Watch now and Cancel. */
+	fun downloadMenu(context: Context, job: CatalogJob) {
+		val active = job.state in setOf("queued", "downloading")
+		val message = when (job.state) {
+			"queued" -> "Waiting for the downloads ahead of it."
+			"downloading" -> "Downloading: ${job.percent?.toInt() ?: 0}%."
+			"cancelling" -> "Cancelling…"
+			"done" -> "Downloaded. It plays from the server."
+			"failed" -> "The download failed: ${job.error ?: "unknown error"}"
+			else -> job.state
+		}
+		val builder = AlertDialog.Builder(context)
+			.setTitle(job.title)
+			.setMessage(listOf(message, job.quality.substringBefore(",")).joinToString("\n"))
+			.setNegativeButton(android.R.string.cancel, null)
+		if (active || job.state == "done") builder.setPositiveButton(if (active) "Watch now" else "Play") { _, _ -> watchDownload(context, job) }
+		if (active) builder.setNeutralButton("Cancel download") { _, _ ->
+			scope(context).launch {
+				try {
+					catalog.cancelDownload(job.id)
+					toast(context, "Cancelled ${job.title}.")
+				} catch (err: CatalogException) {
+					toast(context, err.message)
+				}
+			}
+		}
+		builder.show()
+	}
+
+	private fun watchDownload(context: Context, job: CatalogJob) {
+		var task: Job? = null
+		val wait = busy(context, "Getting ${job.title} ready…") { task }
+		task = scope(context).launch {
+			try {
+				val result = catalog.watchDownload(job.id)
+				wait.dismiss()
+				playbackHelper.retrieveAndPlay(result.itemId.toUUID(), false, context)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+			}
+		}
+	}
+
 	private fun scope(context: Context): CoroutineScope =
 		(context.getActivity() as? LifecycleOwner)?.lifecycleScope ?: MainScope()
 
@@ -451,13 +519,8 @@ object CatalogActions : KoinComponent {
 		scope(context).launch {
 			try {
 				val job = catalog.download(tmdbId, option.index)
-				toast(context, when (job.state) {
-					"downloading" -> "Downloading ${film.film.display}: ${job.percent?.let { "${it.toInt()}%" } ?: "starting"}. " +
-						"It will appear in your library when it finishes."
-					"queued" -> "Download queued: ${film.film.display}. It will appear in your library when it finishes."
-					"done" -> "Downloaded. It is in your library."
-					else -> "Download ${job.state}: ${job.error ?: film.film.display}"
-				})
+				if (job.state == "done") toast(context, "Downloaded. It is in your library.")
+				else offerWatch(context, job)
 			} catch (err: CatalogException) {
 				toast(context, err.message)
 			}

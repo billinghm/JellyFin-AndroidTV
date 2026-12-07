@@ -42,6 +42,13 @@ data class CatalogSearchItem(
 	val kind: String = "movie",
 	/** Shows only, from the last check of the show: episodes some site has, of how many. */
 	val episodes: CatalogEpisodeCount? = null,
+	/** Home rows: a site or the library has it now. */
+	val available: Boolean = false,
+	/** Home "Picked for you": why the LLM picked it. */
+	val reason: String? = null,
+	/** Home "Downloads": the job's state in words, and the job. */
+	val note: String? = null,
+	val job: CatalogJob? = null,
 ) {
 	val display get() = if (year != null) "$title ($year)" else title
 	val isShow get() = kind == "tv"
@@ -65,9 +72,23 @@ data class CatalogGroup(
 data class CatalogSearch(val groups: List<CatalogGroup> = emptyList())
 
 @Serializable
+data class CatalogHomeRow(
+	val key: String,
+	val title: String,
+	val kind: String = "movie",
+	val items: List<CatalogSearchItem> = emptyList(),
+)
+
+@Serializable
+data class CatalogHome(val rows: List<CatalogHomeRow> = emptyList())
+
+@Serializable
 data class CatalogJob(
 	val id: Int,
+	/** queued, downloading, cancelling, done, failed or cancelled. */
 	val state: String,
+	@SerialName("tmdb_id") val tmdbId: Int? = null,
+	val kind: String = "movie",
 	val title: String = "",
 	val quality: String = "",
 	val percent: Double? = null,
@@ -231,6 +252,18 @@ class CatalogApi(private val api: ApiClient) {
 	suspend fun downloadEpisodes(tmdbId: Int, episodes: List<Pair<Int, Int>>): CatalogBatch =
 		json.decodeFromString(call("POST", "/api/show/$tmdbId/download",
 			"""{"episodes":[${episodes.joinToString(",") { "[${it.first},${it.second}]" }}]}""", timeoutMs = 120_000))
+
+	/** The home screen's rows for this Jellyfin user (their history drives the picks). */
+	suspend fun home(userId: String?): CatalogHome =
+		json.decodeFromString(call("GET", "/api/home" + (userId?.let { "?user=" + URLEncoder.encode(it, "UTF-8") } ?: ""),
+			timeoutMs = 120_000))
+
+	/** Play a download now, while it downloads; it starts at once if it was waiting its turn. */
+	suspend fun watchDownload(jobId: Int): CatalogStreamResult =
+		json.decodeFromString(call("POST", "/api/downloads/$jobId/watch", "{}", timeoutMs = 120_000))
+
+	suspend fun cancelDownload(jobId: Int): CatalogJob =
+		json.decodeFromString(call("POST", "/api/downloads/$jobId/cancel", "{}", timeoutMs = 15_000))
 
 	suspend fun downloads(): List<CatalogJob> =
 		json.decodeFromString(call("GET", "/api/downloads", timeoutMs = 15_000))
