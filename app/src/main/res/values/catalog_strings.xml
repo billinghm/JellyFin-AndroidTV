@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings for the catalog (Stream / Download) additions of this fork. -->
+<resources>
+    <string name="catalog_stream" translatable="false">Stream</string>
+    <string name="catalog_download" translatable="false">Download</string>
+</resources>

@@ -1,0 +1,156 @@
+package org.jellyfin.androidtv.catalog
+
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import org.jellyfin.sdk.api.client.ApiClient
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/*
+ * Client for pd-catalog (`catalog serve` in the JellyFinServer repo), which runs
+ * on the same machine as Jellyfin, on port 8097. It finds films on public-domain
+ * sites by TMDB ID and adds them to the Jellyfin library as a stream (.strm) or a
+ * download.
+ */
+
+@Serializable
+data class CatalogLibrary(
+	@SerialName("item_ids") val itemIds: List<String> = emptyList(),
+	@SerialName("on_disk") val onDisk: Boolean = false,
+	val streamed: Boolean = false,
+)
+
+@Serializable
+data class CatalogSite(val key: String, val label: String, val items: Int = 0, val how: String = "title")
+
+@Serializable
+data class CatalogSearchItem(
+	@SerialName("tmdb_id") val tmdbId: Int? = null,
+	val title: String,
+	val year: Int? = null,
+	val overview: String? = null,
+	val poster: String? = null,
+	val library: CatalogLibrary? = null,
+	val sources: List<CatalogSite> = emptyList(),
+) {
+	val display get() = if (year != null) "$title ($year)" else title
+
+	/** TMDB's poster at a size a TV card needs, not the multi-megabyte original. */
+	val posterUrl get() = poster?.replace("/t/p/original/", "/t/p/w342/")
+}
+
+@Serializable
+data class CatalogGroup(val key: String, val title: String, val items: List<CatalogSearchItem> = emptyList())
+
+@Serializable
+data class CatalogSearch(val groups: List<CatalogGroup> = emptyList())
+
+@Serializable
+data class CatalogJob(
+	val id: Int,
+	val state: String,
+	val title: String = "",
+	val quality: String = "",
+	val percent: Double? = null,
+	val error: String? = null,
+	@SerialName("item_id") val itemId: String? = null,
+)
+
+@Serializable
+data class CatalogOption(
+	val index: Int,
+	@SerialName("source_label") val sourceLabel: String = "",
+	val quality: String = "",
+	val name: String = "",
+	val height: Int? = null,
+	@SerialName("direct_play") val directPlay: Boolean = false,
+	@SerialName("fast_start") val fastStart: Boolean? = null,
+	@SerialName("size_bytes") val sizeBytes: Long? = null,
+	@SerialName("stream_only") val streamOnly: Boolean = false,
+	@SerialName("in_library") val inLibrary: String? = null,
+	val download: CatalogJob? = null,
+)
+
+@Serializable
+data class CatalogFilmInfo(val title: String, val year: Int? = null) {
+	val display get() = if (year != null) "$title ($year)" else title
+}
+
+@Serializable
+data class CatalogFilm(
+	val film: CatalogFilmInfo,
+	val best: Int? = null,
+	val options: List<CatalogOption> = emptyList(),
+)
+
+@Serializable
+data class CatalogStreamResult(@SerialName("item_id") val itemId: String, val quality: String = "")
+
+@Serializable
+private data class CatalogError(val error: String? = null)
+
+class CatalogException(message: String) : Exception(message)
+
+class CatalogApi(private val api: ApiClient) {
+	companion object {
+		const val PORT = 8097
+	}
+
+	private val json = Json { ignoreUnknownKeys = true }
+
+	/** The catalog runs next to Jellyfin: same host, its own port. */
+	val baseUrl: String?
+		get() = api.baseUrl?.let(Uri::parse)?.takeIf { it.host != null }?.let { "${it.scheme}://${it.host}:$PORT" }
+
+	suspend fun search(query: String): CatalogSearch =
+		json.decodeFromString(call("GET", "/api/search?q=" + URLEncoder.encode(query, "UTF-8"), timeoutMs = 30_000))
+
+	/** Every source and quality for a film. The first check of a film visits the sites and can take ~30 s. */
+	suspend fun film(tmdbId: Int, refresh: Boolean = false): CatalogFilm =
+		json.decodeFromString(call("GET", "/api/film/$tmdbId" + if (refresh) "?refresh=1" else "", timeoutMs = 180_000))
+
+	/** Add the option to the library as a stream (or use the download), and return the version to play. */
+	suspend fun stream(tmdbId: Int, option: Int): CatalogStreamResult =
+		json.decodeFromString(call("POST", "/api/film/$tmdbId/stream", """{"option":$option}""", timeoutMs = 120_000))
+
+	suspend fun download(tmdbId: Int, option: Int): CatalogJob =
+		json.decodeFromString(call("POST", "/api/film/$tmdbId/download", """{"option":$option}""", timeoutMs = 60_000))
+
+	suspend fun downloads(): List<CatalogJob> =
+		json.decodeFromString(call("GET", "/api/downloads", timeoutMs = 15_000))
+
+	private suspend fun call(method: String, path: String, body: String? = null, timeoutMs: Int): String =
+		withContext(Dispatchers.IO) {
+			val base = baseUrl ?: throw CatalogException("Not connected to a Jellyfin server")
+			val conn = URL(base + path).openConnection() as HttpURLConnection
+			try {
+				conn.requestMethod = method
+				conn.connectTimeout = 5_000
+				conn.readTimeout = timeoutMs
+				conn.setRequestProperty("Accept", "application/json")
+				if (body != null) {
+					conn.doOutput = true
+					conn.setRequestProperty("Content-Type", "application/json")
+					conn.outputStream.use { it.write(body.toByteArray()) }
+				}
+				val code = conn.responseCode
+				val text = (if (code < 400) conn.inputStream else conn.errorStream)
+					?.bufferedReader()?.use { it.readText() }.orEmpty()
+				if (code >= 400) {
+					val message = runCatching { json.decodeFromString<CatalogError>(text).error }.getOrNull()
+					throw CatalogException(message ?: "The catalog answered $code")
+				}
+				text
+			} catch (err: IOException) {
+				throw CatalogException("Cannot reach the catalog at $base (${err.message})")
+			} finally {
+				conn.disconnect()
+			}
+		}
+}

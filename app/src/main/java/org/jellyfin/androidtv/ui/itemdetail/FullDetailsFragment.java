@@ -35,6 +35,7 @@ import androidx.leanback.widget.RowPresenter;
 import androidx.lifecycle.Lifecycle;
 
 import org.jellyfin.androidtv.R;
+import org.jellyfin.androidtv.catalog.CatalogActions;
 import org.jellyfin.androidtv.auth.repository.UserRepository;
 import org.jellyfin.androidtv.constant.CustomMessage;
 import org.jellyfin.androidtv.constant.QueryType;
@@ -843,6 +844,13 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                 mDetailsOverviewRow.addAction(imix);
             }
         }
+        // Catalog: stream or download this film from a public-domain site, picking source and quality
+        Integer catalogTmdbId = CatalogActions.tmdbIdOf(mBaseItem);
+        if (catalogTmdbId != null) {
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_stream), v -> CatalogActions.stream(requireContext(), catalogTmdbId)));
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_download, buttonSize, 0, getString(R.string.catalog_download), v -> CatalogActions.download(requireContext(), catalogTmdbId)));
+        }
+
         //Video versions button
         if (mBaseItem.getMediaSources() != null && mBaseItem.getMediaSources().size() > 1) {
             mVersionsButton = TextUnderButton.create(requireContext(), R.drawable.ic_guide, buttonSize, 0, getString(R.string.select_version), new View.OnClickListener() {
