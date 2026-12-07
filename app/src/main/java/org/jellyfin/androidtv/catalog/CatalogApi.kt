@@ -38,15 +38,23 @@ data class CatalogSearchItem(
 	val poster: String? = null,
 	val library: CatalogLibrary? = null,
 	val sources: List<CatalogSite> = emptyList(),
+	/** "movie" or "tv": TMDB numbers films and shows separately. */
+	val kind: String = "movie",
 ) {
 	val display get() = if (year != null) "$title ($year)" else title
+	val isShow get() = kind == "tv"
 
 	/** TMDB's poster at a size a TV card needs, not the multi-megabyte original. */
 	val posterUrl get() = poster?.replace("/t/p/original/", "/t/p/w342/")
 }
 
 @Serializable
-data class CatalogGroup(val key: String, val title: String, val items: List<CatalogSearchItem> = emptyList())
+data class CatalogGroup(
+	val key: String,
+	val title: String,
+	val items: List<CatalogSearchItem> = emptyList(),
+	val kind: String = "movie",
+)
 
 @Serializable
 data class CatalogSearch(val groups: List<CatalogGroup> = emptyList())
@@ -108,8 +116,9 @@ class CatalogApi(private val api: ApiClient) {
 	val baseUrl: String?
 		get() = api.baseUrl?.let(Uri::parse)?.takeIf { it.host != null }?.let { "${it.scheme}://${it.host}:$PORT" }
 
+	/** Films and shows TMDB knows for this text, grouped by whether a site has them. */
 	suspend fun search(query: String): CatalogSearch =
-		json.decodeFromString(call("GET", "/api/search?q=" + URLEncoder.encode(query, "UTF-8"), timeoutMs = 30_000))
+		json.decodeFromString(call("GET", "/api/search?kinds=movie,tv&q=" + URLEncoder.encode(query, "UTF-8"), timeoutMs = 30_000))
 
 	/** Every source and quality for a film. The first check of a film visits the sites and can take ~30 s. */
 	suspend fun film(tmdbId: Int, refresh: Boolean = false): CatalogFilm =

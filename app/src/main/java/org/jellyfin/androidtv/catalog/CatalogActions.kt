@@ -48,6 +48,10 @@ object CatalogActions : KoinComponent {
 	/** For films found in search but not in the library yet: offer both. */
 	fun showSearchResult(context: Context, item: CatalogSearchItem) {
 		val tmdbId = item.tmdbId ?: return
+		if (item.isShow) {
+			showShow(context, item)
+			return
+		}
 		val where = when {
 			item.sources.isNotEmpty() -> "Found on " + item.sources.joinToString(", ") { it.label } + "."
 			else -> "No source known yet. Stream or Download will check the sites now."
@@ -58,6 +62,23 @@ object CatalogActions : KoinComponent {
 			.setPositiveButton("Stream") { _, _ -> stream(context, tmdbId) }
 			.setNeutralButton("Download") { _, _ -> download(context, tmdbId) }
 			.setNegativeButton(android.R.string.cancel, null)
+			.show()
+	}
+
+	/** Shows are listed, but streaming episodes is the next step: say so plainly. */
+	private fun showShow(context: Context, item: CatalogSearchItem) {
+		val where = when {
+			item.sources.isNotEmpty() -> "Found on " + item.sources.joinToString(", ") { it.label } + "."
+			else -> "No source known yet."
+		}
+		AlertDialog.Builder(context)
+			.setTitle(item.display)
+			.setMessage(listOfNotNull(
+				item.overview?.takeIf { it.isNotBlank() },
+				where,
+				"Streaming and downloading episodes is not ready yet.",
+			).joinToString("\n\n"))
+			.setPositiveButton(android.R.string.ok, null)
 			.show()
 	}
 
