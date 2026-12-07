@@ -68,8 +68,10 @@ class CatalogCardPresenter : Presenter() {
 @Composable
 private fun CatalogCard(item: CatalogSearchItem, focused: Boolean) {
 	val marquee = if (focused) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 0) else Modifier
-	val subtitle = item.sources.firstOrNull()?.label?.let { site ->
-		listOfNotNull(item.year?.toString(), site).joinToString(" · ")
+	// "1959 · 34 of 431 episodes" for a checked show, "1940 · Internet Archive" for a film.
+	val episodes = item.episodes?.takeIf { it.available > 0 }?.let { "${it.available} of ${it.total} episodes" }
+	val subtitle = (episodes ?: item.sources.firstOrNull()?.label)?.let { what ->
+		listOfNotNull(item.year?.toString(), what).joinToString(" · ")
 	} ?: item.year?.toString()
 
 	ItemPreview(

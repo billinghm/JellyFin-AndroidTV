@@ -10,8 +10,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import org.jellyfin.androidtv.ui.navigation.Destinations
+import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.util.PlaybackHelper
 import org.jellyfin.androidtv.util.getActivity
+import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.serializer.toUUID
@@ -27,6 +33,8 @@ import java.util.Locale
 object CatalogActions : KoinComponent {
 	private val catalog by inject<CatalogApi>()
 	private val playbackHelper by inject<PlaybackHelper>()
+	private val navigation by inject<NavigationRepository>()
+	private val api by inject<ApiClient>()
 
 	enum class Mode { STREAM, DOWNLOAD }
 
@@ -65,19 +73,192 @@ object CatalogActions : KoinComponent {
 			.show()
 	}
 
-	/** A show found in search: its description, then Episodes. */
+	/**
+	 * A show found in search. Add to library puts every available episode in as a
+	 * stream and opens the show's own page, where seasons and episodes browse and
+	 * play like any show; Download episodes picks a season, then episodes.
+	 */
 	private fun showShow(context: Context, item: CatalogSearchItem) {
 		val tmdbId = item.tmdbId ?: return
+		val count = item.episodes?.takeIf { it.total > 0 }?.let { "${it.available} of ${it.total} episodes available" }
 		val where = when {
-			item.sources.isNotEmpty() -> "Found on " + item.sources.joinToString(", ") { it.label } + "."
-			else -> "No source known yet. Episodes will check the sites now."
+			item.library != null -> "In your library."
+			item.sources.isNotEmpty() -> listOfNotNull(count, "Found on " + item.sources.joinToString(", ") { it.label } + ".").joinToString(". ")
+			item.episodes != null -> "No site has any episodes of this show yet."
+			else -> "Not checked yet. Add to library checks the sites now."
 		}
 		AlertDialog.Builder(context)
 			.setTitle(item.display)
 			.setMessage(listOfNotNull(item.overview?.takeIf { it.isNotBlank() }, where).joinToString("\n\n"))
-			.setPositiveButton("Episodes") { _, _ -> episodes(context, tmdbId) }
+			.setPositiveButton("Add to library") { _, _ -> addShow(context, tmdbId, reopen = false) }
+			.setNeutralButton("Download episodes") { _, _ -> downloadEpisodes(context, tmdbId) }
+			.setNegativeButton("Pick one episode") { _, _ -> episodes(context, tmdbId) }
+			.show()
+	}
+
+	/**
+	 * Every available episode into the library as a stream, then the show's page.
+	 * [reopen]: already on that page, so replace it (the new episodes appear).
+	 */
+	@JvmStatic
+	fun addShow(context: Context, tmdbId: Int, reopen: Boolean) {
+		var job: Job? = null
+		val wait = busy(context, "Adding every available episode to your library…\n" +
+			"The first check of a show can take a minute.") { job }
+		job = scope(context).launch {
+			try {
+				val result = catalog.addShow(tmdbId)
+				wait.dismiss()
+				toast(context, when (result.added) {
+					0 -> "${result.title}: all ${result.inLibrary} available episodes are already in your library."
+					else -> "${result.title}: added ${result.added} episodes (${result.inLibrary} in your library)."
+				})
+				navigation.navigate(Destinations.itemDetails(result.itemId.toUUID()), reopen)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+			}
+		}
+	}
+
+	/** Show -> season -> tick episodes (or the whole season) -> the server downloads them. */
+	@JvmStatic
+	fun downloadEpisodes(context: Context, tmdbId: Int) {
+		var job: Job? = null
+		val wait = busy(context, "Checking which episodes are available…\n" +
+			"The first check of a show can take a minute.") { job }
+		job = scope(context).launch {
+			val show = try {
+				catalog.show(tmdbId)
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: CatalogException) {
+				wait.dismiss()
+				toast(context, err.message)
+				return@launch
+			}
+			wait.dismiss()
+			pickDownloadSeason(context, tmdbId, show)
+		}
+	}
+
+	private fun pickDownloadSeason(context: Context, tmdbId: Int, show: CatalogShow) {
+		val seasons = show.seasons.filter { s -> s.episodes.any { it.downloadable } }
+		val builder = AlertDialog.Builder(context)
+			.setTitle("Download · ${show.show.display}")
+			.setNegativeButton(android.R.string.cancel, null)
+		if (seasons.isEmpty()) {
+			builder.setMessage("No site has a downloadable copy of any episode yet.").show()
+			return
+		}
+		builder.setItems(seasons.map { s ->
+			val can = s.episodes.count { it.downloadable }
+			val done = s.episodes.count { it.library == "downloaded" }
+			val busy = s.episodes.count { it.downloading }
+			listOfNotNull("Season ${s.season} · $can of ${s.episodes.size} episodes",
+				"$done downloaded".takeIf { done > 0 }, "$busy downloading".takeIf { busy > 0 }).joinToString(" · ")
+		}.toTypedArray()) { _, which -> pickDownloadEpisodes(context, tmdbId, show, seasons[which]) }.show()
+	}
+
+	private fun pickDownloadEpisodes(context: Context, tmdbId: Int, show: CatalogShow, season: CatalogSeason) {
+		val episodes = season.episodes.filter { it.downloadable }
+		val checked = BooleanArray(episodes.size)
+		val labels = episodes.map { e ->
+			val state = when {
+				e.library == "downloaded" -> "✓ downloaded"
+				e.download?.state == "downloading" -> "downloading ${e.download.percent?.toInt() ?: 0}%"
+				e.download?.state == "queued" -> "queued"
+				else -> e.downloadBytes?.let { size(it) }
+			}
+			listOfNotNull("${e.episode}. ${e.title.ifBlank { e.code }}", state).joinToString(" · ")
+		}
+		val todo = episodes.filter { it.library != "downloaded" && !it.downloading }
+		AlertDialog.Builder(context)
+			.setTitle("${show.show.title} · Season ${season.season}")
+			.setMultiChoiceItems(labels.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+			.setPositiveButton("Download ticked") { _, _ ->
+				val picked = episodes.filterIndexed { i, _ -> checked[i] }
+				if (picked.isEmpty()) toast(context, "Tick the episodes to download first.")
+				else confirmDownload(context, tmdbId, show, picked, wholeSeason = null)
+			}
+			.setNeutralButton("Whole season") { _, _ ->
+				if (todo.isEmpty()) toast(context, "Every episode of season ${season.season} is downloaded or on its way.")
+				else confirmDownload(context, tmdbId, show, todo, wholeSeason = season.season)
+			}
 			.setNegativeButton(android.R.string.cancel, null)
 			.show()
+	}
+
+	private fun confirmDownload(context: Context, tmdbId: Int, show: CatalogShow, picked: List<CatalogShowEpisode>, wholeSeason: Int?) {
+		val bytes = picked.filter { it.library != "downloaded" }.sumOf { it.downloadBytes ?: 0 }
+		val what = if (wholeSeason != null) "season $wholeSeason (${picked.size} episodes)"
+		else if (picked.size == 1) picked[0].code else "${picked.size} episodes"
+		AlertDialog.Builder(context)
+			.setTitle("Download ${show.show.title} $what?")
+			.setMessage("About ${size(bytes)} on the server. Episodes download one at a time and " +
+				"appear in your library as each one finishes.")
+			.setPositiveButton("Download") { _, _ ->
+				scope(context).launch {
+					try {
+						val batch = if (wholeSeason != null) catalog.downloadSeason(tmdbId, wholeSeason)
+						else catalog.downloadEpisodes(tmdbId, picked.map { it.season to it.episode })
+						val skipped = batch.skipped.groupBy { it.why }.entries.joinToString("; ") { (why, l) -> "${l.size} $why" }
+						toast(context, "Downloading ${batch.jobs.size} episodes (${size(batch.totalBytes)})." +
+							if (skipped.isNotEmpty()) " Skipped: $skipped." else "")
+					} catch (err: CatalogException) {
+						toast(context, err.message)
+					}
+				}
+			}
+			.setNegativeButton(android.R.string.cancel, null)
+			.show()
+	}
+
+	/** On an episode's own page: download this episode (the best copy). */
+	@JvmStatic
+	fun downloadThisEpisode(context: Context, item: BaseItemDto) = withEpisode(context, item) { tmdbId, s, e ->
+		try {
+			val job = catalog.downloadEpisode(tmdbId, s, e)
+			toast(context, when (job.state) {
+				"done" -> "Already downloaded."
+				"queued" -> "Download queued: ${job.title}."
+				else -> "Downloading ${job.title} (${job.quality.substringBefore(",")}). It plays from the server when done."
+			})
+		} catch (err: CatalogException) {
+			toast(context, err.message)
+		}
+	}
+
+	/** On an episode's own page: every source and quality for it, to stream another copy. */
+	@JvmStatic
+	fun sourcesForEpisode(context: Context, item: BaseItemDto) = withEpisode(context, item) { tmdbId, s, e ->
+		episodeOptions(context, tmdbId, CatalogShowEpisode(s, e))
+	}
+
+	/** The episode's show TMDB ID and numbers (the show item carries the ID). */
+	private fun withEpisode(context: Context, item: BaseItemDto, action: suspend (Int, Int, Int) -> Unit) {
+		val seriesId = item.seriesId
+		val s = item.parentIndexNumber
+		val e = item.indexNumber
+		if (seriesId == null || s == null || e == null) {
+			toast(context, "This episode has no season and episode number.")
+			return
+		}
+		scope(context).launch {
+			val series = try {
+				withContext(Dispatchers.IO) { api.userLibraryApi.getItem(itemId = seriesId).content }
+			} catch (err: CancellationException) {
+				throw err
+			} catch (err: Exception) {
+				toast(context, "Could not read the show: ${err.message}")
+				return@launch
+			}
+			val tmdbId = series.providerIds?.entries?.firstOrNull { it.key.equals("Tmdb", ignoreCase = true) }?.value?.toIntOrNull()
+			if (tmdbId == null) toast(context, "Jellyfin has not identified this show on TMDB.")
+			else action(tmdbId, s, e)
+		}
 	}
 
 	/** The show's TMDB ID, if it is a series Jellyfin has identified. */

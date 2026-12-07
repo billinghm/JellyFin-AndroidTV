@@ -40,6 +40,8 @@ data class CatalogSearchItem(
 	val sources: List<CatalogSite> = emptyList(),
 	/** "movie" or "tv": TMDB numbers films and shows separately. */
 	val kind: String = "movie",
+	/** Shows only, from the last check of the show: episodes some site has, of how many. */
+	val episodes: CatalogEpisodeCount? = null,
 ) {
 	val display get() = if (year != null) "$title ($year)" else title
 	val isShow get() = kind == "tv"
@@ -47,6 +49,9 @@ data class CatalogSearchItem(
 	/** TMDB's poster at a size a TV card needs, not the multi-megabyte original. */
 	val posterUrl get() = poster?.replace("/t/p/original/", "/t/p/w342/")
 }
+
+@Serializable
+data class CatalogEpisodeCount(val available: Int = 0, val total: Int = 0)
 
 @Serializable
 data class CatalogGroup(
@@ -68,6 +73,8 @@ data class CatalogJob(
 	val percent: Double? = null,
 	val error: String? = null,
 	@SerialName("item_id") val itemId: String? = null,
+	val season: Int? = null,
+	val episode: Int? = null,
 )
 
 @Serializable
@@ -113,15 +120,45 @@ data class CatalogShowEpisode(
 	@SerialName("best_quality") val bestQuality: String? = null,
 	val sources: List<String> = emptyList(),
 	@SerialName("in_library") val inLibrary: Boolean = false,
+	/** "downloaded", "streamed" or null. */
+	val library: String? = null,
+	/** Some site has a copy that can be downloaded (not only streamed). */
+	val downloadable: Boolean = false,
+	@SerialName("download_bytes") val downloadBytes: Long? = null,
+	val download: CatalogJob? = null,
 ) {
 	val code get() = "S%02dE%02d".format(season, episode)
+	val downloading get() = download?.state == "queued" || download?.state == "downloading"
 }
 
 @Serializable
 data class CatalogSeason(val season: Int, val available: Int = 0, val episodes: List<CatalogShowEpisode> = emptyList())
 
 @Serializable
-data class CatalogShow(val show: CatalogShowInfo, val seasons: List<CatalogSeason> = emptyList())
+data class CatalogShow(
+	val show: CatalogShowInfo,
+	val seasons: List<CatalogSeason> = emptyList(),
+	/** The show's Jellyfin item, once any episode is in the library. */
+	@SerialName("item_id") val itemId: String? = null,
+)
+
+@Serializable
+data class CatalogAddResult(
+	@SerialName("item_id") val itemId: String,
+	val added: Int = 0,
+	@SerialName("in_library") val inLibrary: Int = 0,
+	val title: String = "",
+)
+
+@Serializable
+data class CatalogSkipped(val episode: String, val why: String)
+
+@Serializable
+data class CatalogBatch(
+	val jobs: List<CatalogJob> = emptyList(),
+	val skipped: List<CatalogSkipped> = emptyList(),
+	@SerialName("total_bytes") val totalBytes: Long = 0,
+)
 
 @Serializable
 data class CatalogEpisodeRef(val season: Int, val episode: Int, val title: String = "")
@@ -178,6 +215,22 @@ class CatalogApi(private val api: ApiClient) {
 	suspend fun streamEpisode(tmdbId: Int, season: Int, episode: Int, option: Int): CatalogStreamResult =
 		json.decodeFromString(call("POST", "/api/show/$tmdbId/episode/$season/$episode/stream",
 			"""{"option":$option}""", timeoutMs = 120_000))
+
+	/** Every available episode into the library as a stream; returns the show's item. */
+	suspend fun addShow(tmdbId: Int): CatalogAddResult =
+		json.decodeFromString(call("POST", "/api/show/$tmdbId/add", "{}", timeoutMs = 300_000))
+
+	/** Download one episode: the given option, or the best one that can be downloaded. */
+	suspend fun downloadEpisode(tmdbId: Int, season: Int, episode: Int, option: Int? = null): CatalogJob =
+		json.decodeFromString(call("POST", "/api/show/$tmdbId/episode/$season/$episode/download",
+			if (option != null) """{"option":$option}""" else "{}", timeoutMs = 120_000))
+
+	suspend fun downloadSeason(tmdbId: Int, season: Int): CatalogBatch =
+		json.decodeFromString(call("POST", "/api/show/$tmdbId/download", """{"season":$season}""", timeoutMs = 120_000))
+
+	suspend fun downloadEpisodes(tmdbId: Int, episodes: List<Pair<Int, Int>>): CatalogBatch =
+		json.decodeFromString(call("POST", "/api/show/$tmdbId/download",
+			"""{"episodes":[${episodes.joinToString(",") { "[${it.first},${it.second}]" }}]}""", timeoutMs = 120_000))
 
 	suspend fun downloads(): List<CatalogJob> =
 		json.decodeFromString(call("GET", "/api/downloads", timeoutMs = 15_000))

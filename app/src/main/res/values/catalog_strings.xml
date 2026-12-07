@@ -4,4 +4,7 @@
     <string name="catalog_stream" translatable="false">Stream</string>
     <string name="catalog_download" translatable="false">Download</string>
     <string name="catalog_episodes" translatable="false">Stream episodes</string>
+    <string name="catalog_add_episodes" translatable="false">Add episodes</string>
+    <string name="catalog_download_episodes" translatable="false">Download episodes</string>
+    <string name="catalog_sources" translatable="false">Sources</string>
 </resources>

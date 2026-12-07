@@ -852,7 +852,14 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
         }
         Integer catalogShowTmdbId = CatalogActions.showTmdbIdOf(mBaseItem);
         if (catalogShowTmdbId != null) {
-            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_episodes), v -> CatalogActions.episodes(requireContext(), catalogShowTmdbId, false)));
+            // Every available episode in as a stream, so this page lists them all; or download chosen ones
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_add_episodes), v -> CatalogActions.addShow(requireContext(), catalogShowTmdbId, true)));
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_download, buttonSize, 0, getString(R.string.catalog_download_episodes), v -> CatalogActions.downloadEpisodes(requireContext(), catalogShowTmdbId)));
+        }
+        if (mBaseItem.getType() == BaseItemKind.EPISODE && mBaseItem.getSeriesId() != null) {
+            // This episode: download it, or stream another source or quality
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_download, buttonSize, 0, getString(R.string.catalog_download), v -> CatalogActions.downloadThisEpisode(requireContext(), mBaseItem)));
+            mDetailsOverviewRow.addAction(TextUnderButton.create(requireContext(), R.drawable.ic_catalog_stream, buttonSize, 0, getString(R.string.catalog_sources), v -> CatalogActions.sourcesForEpisode(requireContext(), mBaseItem)));
         }
 
         //Video versions button
