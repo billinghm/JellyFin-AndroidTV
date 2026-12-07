@@ -13,8 +13,8 @@ android {
 		minSdk = libs.versions.android.minSdk.get().toInt()
 		targetSdk = libs.versions.android.targetSdk.get().toInt()
 
-		// Release version
-		applicationId = namespace
+		// Our fork installs next to the stock Jellyfin app: its own package ID.
+		applicationId = "$namespace.catalog"
 		versionName = project.getVersionName()
 		versionCode = getVersionCode(versionName!!)
 	}
@@ -58,12 +58,13 @@ android {
 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
 
 			// Set package names used in various XML files
-			resValue("string", "app_id", namespace!!)
-			resValue("string", "app_search_suggest_authority", "${namespace}.content")
-			resValue("string", "app_search_suggest_intent_data", "content://${namespace}.content/intent")
+			val appId = defaultConfig.applicationId!!
+			resValue("string", "app_id", appId)
+			resValue("string", "app_search_suggest_authority", "${appId}.content")
+			resValue("string", "app_search_suggest_intent_data", "content://${appId}.content/intent")
 
 			// Set flavored application name
-			resValue("string", "app_name", "@string/app_name_release")
+			resValue("string", "app_name", "Jellyfin Catalog")
 
 			buildConfigField("boolean", "DEVELOPMENT", "false")
 
@@ -75,12 +76,13 @@ android {
 			applicationIdSuffix = ".debug"
 
 			// Set package names used in various XML files
-			resValue("string", "app_id", namespace + applicationIdSuffix)
-			resValue("string", "app_search_suggest_authority", "${namespace + applicationIdSuffix}.content")
-			resValue("string", "app_search_suggest_intent_data", "content://${namespace + applicationIdSuffix}.content/intent")
+			val appId = defaultConfig.applicationId!! + applicationIdSuffix
+			resValue("string", "app_id", appId)
+			resValue("string", "app_search_suggest_authority", "${appId}.content")
+			resValue("string", "app_search_suggest_intent_data", "content://${appId}.content/intent")
 
 			// Set flavored application name
-			resValue("string", "app_name", "@string/app_name_debug")
+			resValue("string", "app_name", "Jellyfin Catalog (dev)")
 
 			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())
 		}
