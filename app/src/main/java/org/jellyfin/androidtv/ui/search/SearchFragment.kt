@@ -56,6 +56,16 @@ class SearchFragment : Fragment() {
 		val resultFocusRequester = remember { FocusRequester() }
 		val speechRecognizerAvailability = rememberSpeechRecognizerAvailability()
 
+		// Declared here so result updates can reach it (see the fragment below).
+		var rowsSupportFragment by remember { mutableStateOf<RowsSupportFragment?>(null) }
+
+		// While typing, rows come and go above and below each other: keep the list
+		// at its top so the best matches stay in view, unless the rows are being browsed.
+		fun showTopRow() {
+			val fragment = rowsSupportFragment ?: return
+			if (fragment.verticalGridView?.hasFocus() != true) fragment.setSelectedPosition(0, false)
+		}
+
 		LaunchedEffect(Unit) {
 			val extraQuery = arguments?.getString(EXTRA_QUERY)
 			if (!extraQuery.isNullOrBlank()) {
@@ -69,11 +79,13 @@ class SearchFragment : Fragment() {
 			launch {
 				viewModel.catalogResultsFlow.collect { groups ->
 					searchFragmentDelegate.showCatalog(groups)
+					showTopRow()
 				}
 			}
 
 			viewModel.searchResultsFlow.collect { results ->
 				searchFragmentDelegate.showResults(results)
+				showTopRow()
 			}
 		}
 
@@ -119,8 +131,6 @@ class SearchFragment : Fragment() {
 			// The leanback code has its own awful focus handling that doesn't work properly with Compose view inteop to workaround this
 			// issue we add custom behavior that only allows focus exit when the current selected row is the first one. Additionally when
 			// we do switch the focus, we reset the leanback state so it won't cause weird behavior when focus is regained
-			var rowsSupportFragment by remember { mutableStateOf<RowsSupportFragment?>(null) }
-
 			AndroidFragment<RowsSupportFragment>(
 				modifier = Modifier
 					.focusGroup()

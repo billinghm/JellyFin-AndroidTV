@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.jellyfin.androidtv.R
+import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.catalog.CatalogApi
 import org.jellyfin.androidtv.catalog.CatalogException
 import org.jellyfin.androidtv.catalog.CatalogGroup
@@ -21,9 +22,14 @@ import kotlin.time.Duration.Companion.milliseconds
 class SearchViewModel(
 	private val searchRepository: SearchRepository,
 	private val catalogApi: CatalogApi,
+	private val userRepository: UserRepository,
 ) : ViewModel() {
 	companion object {
-		private val debounceDuration = 600.milliseconds
+		// Short: results follow each letter typed, like a streaming service's search.
+		private val debounceDuration = 250.milliseconds
+
+		// Home rows shown while the search box is empty.
+		private val suggestionRows = listOf("picks", "trending-movie", "trending-tv")
 
 		private val groups = mapOf(
 			R.string.lbl_movies to setOf(BaseItemKind.MOVIE),
@@ -47,16 +53,27 @@ class SearchViewModel(
 
 	private var previousQuery: String? = null
 
+	private var suggestions: List<CatalogGroup>? = null
+
 	private val _searchResultsFlow = MutableStateFlow<Collection<SearchResultGroup>>(emptyList())
 	val searchResultsFlow = _searchResultsFlow.asStateFlow()
 
-	// Every film TMDB knows that is not in the library yet: "Available to stream or
-	// download" and "No source yet", from the catalog service.
+	// From the catalog service: titles not in the library ("Available to stream or
+	// download", "No source yet"), or suggestions while nothing is typed.
 	private val _catalogResultsFlow = MutableStateFlow<List<CatalogGroup>>(emptyList())
 	val catalogResultsFlow = _catalogResultsFlow.asStateFlow()
 
+	init {
+		showSuggestions()
+	}
+
 	fun searchImmediately(query: String) = searchDebounced(query, 0.milliseconds)
 
+	/**
+	 * Each letter updates the results: what is on screen stays until the new
+	 * results are in, and the catalog's rows appear as soon as they arrive,
+	 * without waiting for the library's.
+	 */
 	fun searchDebounced(query: String, debounce: Duration = debounceDuration): Boolean {
 		val trimmed = query.trim()
 		if (trimmed == previousQuery) return false
@@ -64,22 +81,22 @@ class SearchViewModel(
 
 		searchJob?.cancel()
 
-		_catalogResultsFlow.value = emptyList()
-
 		if (trimmed.isBlank()) {
 			_searchResultsFlow.value = emptyList()
+			showSuggestions()
 			return true
 		}
 
 		searchJob = viewModelScope.launch {
 			delay(debounce)
 
-			val catalog = async {
+			launch {
 				try {
-					catalogApi.search(trimmed).groups.filter { it.key != "library" && it.items.isNotEmpty() }
+					_catalogResultsFlow.value = catalogApi.search(trimmed).groups
+						.filter { it.key != "library" && it.items.isNotEmpty() }
+						.sortedBy { it.key != "available" } // what can be watched first, films and shows
 				} catch (err: CatalogException) {
 					Timber.w(err, "Catalog search failed")
-					emptyList()
 				}
 			}
 
@@ -91,11 +108,29 @@ class SearchViewModel(
 					SearchResultGroup(stringRes, items)
 				}
 			}.awaitAll()
-
-			// After the library rows, so they stay first.
-			_catalogResultsFlow.value = catalog.await()
 		}
 
 		return true
+	}
+
+	/** Picked for you and trending, from the home rows, while the box is empty. */
+	private fun showSuggestions() {
+		suggestions?.let {
+			_catalogResultsFlow.value = it
+			return
+		}
+		_catalogResultsFlow.value = emptyList()
+		searchJob = viewModelScope.launch {
+			try {
+				val home = catalogApi.home(userRepository.currentUser.value?.id?.toString())
+				val rows = suggestionRows.mapNotNull { key -> home.rows.firstOrNull { it.key == key } }
+					.filter { it.items.isNotEmpty() }
+					.map { CatalogGroup("suggest-${it.key}", it.title, it.items, it.kind) }
+				suggestions = rows
+				if (previousQuery.isNullOrBlank()) _catalogResultsFlow.value = rows
+			} catch (err: CatalogException) {
+				Timber.w(err, "Catalog suggestions failed")
+			}
+		}
 	}
 }

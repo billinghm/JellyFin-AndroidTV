@@ -10,6 +10,7 @@ import androidx.leanback.widget.Row
 import org.jellyfin.androidtv.catalog.CatalogActions
 import org.jellyfin.androidtv.catalog.CatalogCardPresenter
 import org.jellyfin.androidtv.catalog.CatalogGroup
+import org.jellyfin.androidtv.catalog.CatalogHomeRows
 import org.jellyfin.androidtv.catalog.CatalogSearchItem
 import org.jellyfin.androidtv.constant.QueryType
 import org.jellyfin.androidtv.data.service.BackgroundService
@@ -26,37 +27,56 @@ class SearchFragmentDelegate(
 	private val itemLauncher: ItemLauncher,
 ) {
 	val rowsAdapter = MutableObjectAdapter<Row>(CustomListRowPresenter())
-	private val catalogRows = mutableListOf<Row>()
+
+	// The library's rows come first, then the catalog's; each set is replaced on
+	// its own, so one arriving never wipes the other.
+	private val libraryRows = mutableListOf<Row>()
+	private val catalogRows = linkedMapOf<String, ListRow>()
 
 	fun showResults(searchResultGroups: Collection<SearchResultGroup>) {
-		rowsAdapter.clear()
-		catalogRows.clear()
-		val adapters = mutableListOf<ItemRowAdapter>()
+		libraryRows.forEach { rowsAdapter.remove(it) }
+		libraryRows.clear()
 		for ((labelRes, baseItems) in searchResultGroups) {
-			val adapter = ItemRowAdapter(
-				context,
-				baseItems.toList(),
-				CardPresenter(),
-				rowsAdapter,
-				QueryType.Search
-			).apply {
-				setRow(ListRow(HeaderItem(context.getString(labelRes)), this))
-			}
-			adapters.add(adapter)
+			if (baseItems.isEmpty()) continue
+			// No parent: the row is placed here, above the catalog's rows.
+			val adapter = ItemRowAdapter(context, baseItems.toList(), CardPresenter(), null, QueryType.Search)
+			val row = ListRow(HeaderItem(context.getString(labelRes)), adapter)
+			adapter.setRow(row)
+			adapter.Retrieve()
+			if (adapter.size() == 0) continue
+			rowsAdapter.add(libraryRows.size, row)
+			libraryRows.add(row)
 		}
-		for (adapter in adapters) adapter.Retrieve()
 	}
 
-	/** Films from the catalog that are not in the library: below the library rows. */
+	/**
+	 * Titles from the catalog (or suggestions while nothing is typed), below the
+	 * library's rows. A row that stays updates in place: cards for titles still
+	 * matching stay put, new ones slide in, the rest go.
+	 */
 	fun showCatalog(groups: List<CatalogGroup>) {
-		catalogRows.forEach { rowsAdapter.remove(it) }
-		catalogRows.clear()
-		for (group in groups) {
-			val items = ArrayObjectAdapter(CatalogCardPresenter()).apply { addAll(0, group.items) }
-			val row = ListRow(HeaderItem(group.title), items)
-			catalogRows.add(row)
-			rowsAdapter.add(row)
+		val wanted = groups.associateBy { "${it.kind}:${it.key}" }
+		for ((key, row) in catalogRows.entries.toList()) if (key !in wanted) {
+			rowsAdapter.remove(row)
+			catalogRows.remove(key)
 		}
+		for ((i, entry) in wanted.entries.withIndex()) {
+			val (key, group) = entry
+			val row = catalogRows.getOrPut(key) {
+				ListRow(HeaderItem(group.title), ArrayObjectAdapter(CatalogCardPresenter()))
+			}
+			(row.adapter as ArrayObjectAdapter).setItems(group.items, CatalogHomeRows.Diff)
+			val at = libraryRows.size + i
+			val now = rowsAdapter.indexOf(row)
+			if (now != at) {
+				if (now >= 0) rowsAdapter.remove(row)
+				rowsAdapter.add(minOf(at, rowsAdapter.size()), row)
+			}
+		}
+		// Keep the map in screen order for the next update.
+		val ordered = wanted.keys.mapNotNull { k -> catalogRows[k]?.let { k to it } }
+		catalogRows.clear()
+		catalogRows.putAll(ordered)
 	}
 
 	val onItemViewClickedListener = OnItemViewClickedListener { _, item, _, row ->

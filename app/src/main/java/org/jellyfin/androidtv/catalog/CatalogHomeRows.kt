@@ -23,7 +23,8 @@ class CatalogHomeRows(private val rowsAdapter: MutableObjectAdapter<Row>) : Koin
 	private val userRepository by inject<UserRepository>()
 	private val rows = linkedMapOf<String, ListRow>()
 
-	private object Diff : DiffCallback<CatalogSearchItem>() {
+	/** Same title (and download): a card that stays put while its row updates. */
+	object Diff : DiffCallback<CatalogSearchItem>() {
 		override fun areItemsTheSame(oldItem: CatalogSearchItem, newItem: CatalogSearchItem) =
 			oldItem.kind == newItem.kind && oldItem.tmdbId == newItem.tmdbId && oldItem.job?.id == newItem.job?.id
 
