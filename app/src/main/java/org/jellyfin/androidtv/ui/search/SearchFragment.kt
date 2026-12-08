@@ -67,6 +67,7 @@ class SearchFragment : Fragment() {
 		}
 
 		LaunchedEffect(Unit) {
+			viewModel.onShown()
 			val extraQuery = arguments?.getString(EXTRA_QUERY)
 			if (!extraQuery.isNullOrBlank()) {
 				query = query.copy(text = extraQuery)

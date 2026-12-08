@@ -26,7 +26,9 @@ class CatalogHomeRows(private val rowsAdapter: MutableObjectAdapter<Row>) : Koin
 	/** Same title (and download): a card that stays put while its row updates. */
 	object Diff : DiffCallback<CatalogSearchItem>() {
 		override fun areItemsTheSame(oldItem: CatalogSearchItem, newItem: CatalogSearchItem) =
-			oldItem.kind == newItem.kind && oldItem.tmdbId == newItem.tmdbId && oldItem.job?.id == newItem.job?.id
+			oldItem.kind == newItem.kind && oldItem.tmdbId == newItem.tmdbId && oldItem.job?.id == newItem.job?.id &&
+				// a library title Jellyfin could not match to TMDB: its item ID says which
+				(oldItem.tmdbId != null || oldItem.library?.itemIds == newItem.library?.itemIds)
 
 		override fun areContentsTheSame(oldItem: CatalogSearchItem, newItem: CatalogSearchItem) = oldItem == newItem
 	}

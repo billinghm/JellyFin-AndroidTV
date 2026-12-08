@@ -12,6 +12,7 @@ import org.jellyfin.androidtv.catalog.CatalogCardPresenter
 import org.jellyfin.androidtv.catalog.CatalogGroup
 import org.jellyfin.androidtv.catalog.CatalogHomeRows
 import org.jellyfin.androidtv.catalog.CatalogSearchItem
+import org.jellyfin.androidtv.catalog.RecentSearches
 import org.jellyfin.androidtv.constant.QueryType
 import org.jellyfin.androidtv.data.service.BackgroundService
 import org.jellyfin.androidtv.ui.itemhandling.BaseRowItem
@@ -25,6 +26,7 @@ class SearchFragmentDelegate(
 	private val context: Context,
 	private val backgroundService: BackgroundService,
 	private val itemLauncher: ItemLauncher,
+	private val recentSearches: RecentSearches,
 ) {
 	val rowsAdapter = MutableObjectAdapter<Row>(CustomListRowPresenter())
 
@@ -81,10 +83,13 @@ class SearchFragmentDelegate(
 
 	val onItemViewClickedListener = OnItemViewClickedListener { _, item, _, row ->
 		if (item is CatalogSearchItem) {
-			CatalogActions.showSearchResult(context, item)
+			recentSearches.add(item)
+			// A recent title may be in the library: open it there, else offer Stream or Download.
+			CatalogActions.openHomeItem(context, item)
 			return@OnItemViewClickedListener
 		}
 		if (item !is BaseRowItem) return@OnItemViewClickedListener
+		item.baseItem?.let(recentSearches::add)
 		row as ListRow
 		val adapter = row.adapter as ItemRowAdapter
 		itemLauncher.launch(item as BaseRowItem?, adapter, context)

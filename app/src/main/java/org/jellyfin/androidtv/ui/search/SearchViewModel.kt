@@ -14,6 +14,7 @@ import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.catalog.CatalogApi
 import org.jellyfin.androidtv.catalog.CatalogException
 import org.jellyfin.androidtv.catalog.CatalogGroup
+import org.jellyfin.androidtv.catalog.RecentSearches
 import org.jellyfin.sdk.model.api.BaseItemKind
 import timber.log.Timber
 import kotlin.time.Duration
@@ -23,6 +24,7 @@ class SearchViewModel(
 	private val searchRepository: SearchRepository,
 	private val catalogApi: CatalogApi,
 	private val userRepository: UserRepository,
+	private val recentSearches: RecentSearches,
 ) : ViewModel() {
 	companion object {
 		// Short: results follow each letter typed, like a streaming service's search.
@@ -62,10 +64,6 @@ class SearchViewModel(
 	// download", "No source yet"), or suggestions while nothing is typed.
 	private val _catalogResultsFlow = MutableStateFlow<List<CatalogGroup>>(emptyList())
 	val catalogResultsFlow = _catalogResultsFlow.asStateFlow()
-
-	init {
-		showSuggestions()
-	}
 
 	fun searchImmediately(query: String) = searchDebounced(query, 0.milliseconds)
 
@@ -113,13 +111,18 @@ class SearchViewModel(
 		return true
 	}
 
-	/** Picked for you and trending, from the home rows, while the box is empty. */
+	/** Back on the search screen: what was opened from it since is in Recently searched. */
+	fun onShown() {
+		if (previousQuery.isNullOrBlank()) showSuggestions()
+	}
+
+	/** Recently searched, then Picked for you and trending (the home rows), while the box is empty. */
 	private fun showSuggestions() {
 		suggestions?.let {
-			_catalogResultsFlow.value = it
+			_catalogResultsFlow.value = recent() + it
 			return
 		}
-		_catalogResultsFlow.value = emptyList()
+		_catalogResultsFlow.value = recent()
 		searchJob = viewModelScope.launch {
 			try {
 				val home = catalogApi.home(userRepository.currentUser.value?.id?.toString())
@@ -127,10 +130,15 @@ class SearchViewModel(
 					.filter { it.items.isNotEmpty() }
 					.map { CatalogGroup("suggest-${it.key}", it.title, it.items, it.kind) }
 				suggestions = rows
-				if (previousQuery.isNullOrBlank()) _catalogResultsFlow.value = rows
+				if (previousQuery.isNullOrBlank()) _catalogResultsFlow.value = recent() + rows
 			} catch (err: CatalogException) {
 				Timber.w(err, "Catalog suggestions failed")
 			}
 		}
 	}
+
+	private fun recent(): List<CatalogGroup> = recentSearches.items()
+		.takeIf { it.isNotEmpty() }
+		?.let { listOf(CatalogGroup("recent", "Recently searched", it, "mixed")) }
+		.orEmpty()
 }
