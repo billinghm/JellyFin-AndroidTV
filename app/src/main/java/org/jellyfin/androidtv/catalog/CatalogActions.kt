@@ -53,8 +53,14 @@ object CatalogActions : KoinComponent {
 	@JvmStatic
 	fun download(context: Context, tmdbId: Int) = choose(context, tmdbId, Mode.DOWNLOAD)
 
-	/** For films found in search but not in the library yet: offer both. */
+	/** A film or show found in search (or a home row) but not in the library yet: its details page. */
 	fun showSearchResult(context: Context, item: CatalogSearchItem) {
+		if (item.tmdbId == null) return
+		navigation.navigate(Destinations.catalogDetails(item))
+	}
+
+	/** The short version of the details page: the overview, and Stream or Download. */
+	fun showSearchResultDialog(context: Context, item: CatalogSearchItem) {
 		val tmdbId = item.tmdbId ?: return
 		if (item.isShow) {
 			showShow(context, item)
@@ -339,7 +345,7 @@ object CatalogActions : KoinComponent {
 			}
 			wait.dismiss()
 			val best = detail.options.firstOrNull { it.index == detail.best }
-			val ordered = listOfNotNull(best) + detail.options.filter { it != best }
+			val ordered = byQuality(detail.options, best)
 			AlertDialog.Builder(context)
 				.setTitle("${detail.show.title} ${e.code} · ${detail.episode.title}")
 				.setItems(ordered.map { label(it, it == best) }.toTypedArray()) { _, which ->
@@ -470,7 +476,7 @@ object CatalogActions : KoinComponent {
 	private fun showOptions(context: Context, tmdbId: Int, film: CatalogFilm, mode: Mode) {
 		val usable = film.options.filter { mode == Mode.STREAM || !it.streamOnly }
 		val best = film.options.firstOrNull { it.index == film.best }
-		val ordered = listOfNotNull(best?.takeIf { it in usable }) + usable.filter { it != best }
+		val ordered = byQuality(usable, best)
 
 		val builder = AlertDialog.Builder(context)
 			.setTitle((if (mode == Mode.STREAM) "Stream " else "Download ") + film.film.display)
@@ -528,6 +534,10 @@ object CatalogActions : KoinComponent {
 	}
 
 	/** "★ 1080p · MP4 · 1.9 GB · Internet Archive · slow to start" */
+	/** Highest quality first (4K, 1080p, 720p...); within one, the best pick (★) first. */
+	private fun byQuality(options: List<CatalogOption>, best: CatalogOption?) =
+		options.sortedWith(compareByDescending<CatalogOption> { it.height ?: -1 }.thenBy { it != best })
+
 	fun label(o: CatalogOption, best: Boolean): String {
 		val parts = mutableListOf<String>()
 		parts += when {

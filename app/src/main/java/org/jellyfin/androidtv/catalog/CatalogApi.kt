@@ -57,6 +57,36 @@ data class CatalogSearchItem(
 	val posterUrl get() = poster?.replace("/t/p/original/", "/t/p/w342/")
 }
 
+/** A film's or show's details page, from TMDB (/api/info). */
+@Serializable
+data class CatalogInfo(
+	@SerialName("tmdb_id") val tmdbId: Int,
+	val kind: String = "movie",
+	val title: String,
+	val year: Int? = null,
+	@SerialName("last_year") val lastYear: Int? = null,
+	val tagline: String? = null,
+	val overview: String? = null,
+	val genres: List<String> = emptyList(),
+	/** Minutes: the film's, or a show's usual episode. */
+	val runtime: Int? = null,
+	val rating: Double? = null,
+	val votes: Int = 0,
+	val certification: String? = null,
+	val poster: String? = null,
+	val backdrop: String? = null,
+	/** A film's directors, a show's creators. */
+	val makers: List<String> = emptyList(),
+	val cast: List<CatalogCastMember> = emptyList(),
+	val status: String? = null,
+	val seasons: Int? = null,
+	val episodes: Int? = null,
+	val networks: List<String> = emptyList(),
+)
+
+@Serializable
+data class CatalogCastMember(val name: String, val role: String? = null, val photo: String? = null)
+
 @Serializable
 data class CatalogEpisodeCount(val available: Int = 0, val total: Int = 0)
 
@@ -214,6 +244,10 @@ class CatalogApi(private val api: ApiClient) {
 	/** Films and shows TMDB knows for this text, grouped by whether a site has them. */
 	suspend fun search(query: String): CatalogSearch =
 		json.decodeFromString(call("GET", "/api/search?kinds=movie,tv&q=" + URLEncoder.encode(query, "UTF-8"), timeoutMs = 30_000))
+
+	/** The details page for a film ("movie") or show ("tv"). */
+	suspend fun info(kind: String, tmdbId: Int): CatalogInfo =
+		json.decodeFromString(call("GET", "/api/info/$kind/$tmdbId", timeoutMs = 30_000))
 
 	/** Every source and quality for a film. The first check of a film visits the sites and can take ~30 s. */
 	suspend fun film(tmdbId: Int, refresh: Boolean = false): CatalogFilm =

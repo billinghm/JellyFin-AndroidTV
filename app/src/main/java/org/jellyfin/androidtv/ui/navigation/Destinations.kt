@@ -1,6 +1,8 @@
 package org.jellyfin.androidtv.ui.navigation
 
 import kotlinx.serialization.json.Json
+import org.jellyfin.androidtv.catalog.CatalogDetailsFragment
+import org.jellyfin.androidtv.catalog.CatalogSearchItem
 import org.jellyfin.androidtv.constant.Extras
 import org.jellyfin.androidtv.ui.browsing.BrowseGridFragment
 import org.jellyfin.androidtv.ui.browsing.BrowseRecordingsFragment
@@ -35,6 +37,11 @@ object Destinations {
 	val home = fragmentDestination<HomeFragment>()
 	fun search(query: String? = null) = fragmentDestination<SearchFragment> {
 		putString(SearchFragment.EXTRA_QUERY, query)
+	}
+
+	/** A film or show from the catalog that is not in the library yet. */
+	fun catalogDetails(item: CatalogSearchItem) = fragmentDestination<CatalogDetailsFragment> {
+		putString(CatalogDetailsFragment.ARGUMENT_ITEM, CatalogDetailsFragment.encode(item))
 	}
 
 	// Browsing
